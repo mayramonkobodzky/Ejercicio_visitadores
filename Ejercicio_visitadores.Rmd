@@ -1,0 +1,675 @@
+---
+title: "¿Conviene visitar a los que nadie visita?"
+subtitle: "Evaluación causal de la expansión de fuerza de ventas en anticonceptivos hormonales (AMBA ampliado)"
+author: "Aplicaciones de Ciencia de Datos · Universidad Nacional del Oeste (UNO)"
+date: "18 de diciembre de 2026"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    toc_depth: 3
+    number_sections: true
+    theme: flatly
+    highlight: tango
+    code_folding: hide
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE,
+  fig.align = "center",
+  fig.width = 10,
+  fig.height = 6
+)
+```
+
+# Resumen Ejecutivo
+
+El presente informe evalúa la conveniencia comercial y el impacto causal esperado de incorporar cinco nuevos representantes médicos en la línea de salud femenina del **Laboratorio A** en AMBA ampliado, con el objetivo de visitar a **1.000 ginecólogos y obstetras** que actualmente no reciben visita (ausentes en el corte C).
+
+Mediante un diseño de **Diferencia en Diferencias (DiD) estratificado** sobre médicos activos entre los períodos previo (meses 1 a 8) y posterior (meses 24 a 32), controlado por volumen previo de prescripción, antigüedad de matrícula, hábito prescriptivo histórico y especialidad, se obtienen los siguientes resultados principales:
+
+1. **¿Cuántas recetas más por año ganaría el laboratorio?**
+   * El ingreso a una lista de visita incrementa el *share* de marcas promocionadas del Laboratorio A en **+6,27 puntos porcentuales** (IC 95 % *bootstrap*: **[+3,13; +9,28] pp**). El efecto sobre el *share* total de A asciende a **+6,53 pp** (IC 95 %: [+2,83; +10,26] pp), explicado íntegramente por las marcas promocionadas.
+   * Aplicado sobre el volumen anual reciente (meses **21 a 32**) de los 1.000 médicos elegibles prioritarios (**89.103 recetas** en el archivo), la ganancia estimada es de **+5.587 recetas adicionales por año en escala del archivo** (IC 95 %: **[2.789; 8.269]**).
+   * Dado que la base registra entre el 20 % y el 25 % de las prescripciones totales (factor de expansión de **4× a 5×**), el impacto proyectado en el **mercado real** se ubica entre **+22.347 recetas/año** (IC 95 %: **[11.156; 33.075]**) y **+27.934 recetas/año** (IC 95 %: **[13.945; 41.344]**).
+
+2. **¿A qué 1.000 ginecólogos se debe visitar?**
+   * De los **2.955** ginecólogos y obstetras sin visita en el corte C, se selecciona el **Top 1.000 ordenado por volumen total de prescripciones en los últimos 12 meses (meses 21 a 32)**, desempatando por volumen histórico (meses 1 a 8).
+   * Este subconjunto concentra el **95,8 %** de todas las recetas anuales generadas por la población elegible (con un piso de **11 recetas/año** y un promedio de **89,1 recetas/año** por profesional), triplicando el rendimiento esperado respecto de una asignación aleatoria (+1.966 recetas/año en archivo). La nómina completa de los 1.000 profesionales seleccionados se exporta en el archivo `top1000_go.csv`.
+
+---
+
+# Modelo de Negocio y Grafo Causal (DAG)
+
+## Lógica de asignación y prescripción
+
+En el mercado de anticonceptivos hormonales, la elección de marca recae sobre el médico prescriptor y los laboratorios compiten mediante la visita médica, presentando exclusivamente un subconjunto de **marcas promocionadas**. A partir de las reglas de negocio y de la estructura de los datos, se modelan dos mecanismos causales principales:
+
+* **Asignación de la visita médica (Tratamiento):** La confección de las listas no es aleatoria. El laboratorio ordena a los médicos según su volumen de prescripción total y prioriza las categorías superiores, pudiendo intervenir además criterios de antigüedad profesional (quintil de matrícula), actividad histórica previa (últimos 4 años), especialidad (ginecología frente a obstetricia) y factores no observados como la ubicación geográfica del consultorio o la accesibilidad del profesional.
+* **Decisión de prescripción (*Share* del Laboratorio A):** La proporción de recetas destinadas al Laboratorio A depende tanto de la visita médica (que actúa directamente sobre las marcas promocionadas) como de las características basales del médico y de su afinidad o hábito no observado ($U$) hacia las marcas de la compañía.
+
+## Estrategia de identificación
+
+Para aislar el efecto causal de la visita médica frente al sesgo de selección de las listas, se combina **estratificación exacta** con **Diferencia en Diferencias (DiD)**:
+
+1. **Bloqueo de confusores observados:** Se agrupan los médicos en celdas exactas definidas por categoría de volumen previo, quintil de matrícula, prescripción previa y especialidad, comparando tratados y controles dentro de cada estrato.
+2. **Eliminación de efectos fijos no observados ($U$):** Al contrastar el cambio temporal entre el período previo (meses 1–8) y el período posterior (meses 24–32) para la cohorte que ingresó a visita (`0-1-1`) frente a la que nunca fue visitada (`0-0-0`), se cancelan todas las diferencias basales constantes en el tiempo.
+
+```{r grafo_causal, fig.width=11, fig.height=6.8}
+library(tidyverse)
+library(dagitty)
+library(ggdag)
+
+dag_visitas <- dagitty('dag {
+  Especialidad [pos="0,2.7"]
+  Volumen_Previo [pos="0,1.8"]
+  Antiguedad_Matricula [pos="0,0.9"]
+  Recetaba_Antes [pos="0,0.0"]
+  Factores_No_Medidos [pos="1.8,2.9"]
+  Visita_Medica [exposure, pos="1.8,1.55"]
+  Share_Lab_A [outcome, pos="3.6,1.35"]
+
+  Especialidad -> Visita_Medica
+  Volumen_Previo -> Visita_Medica
+  Antiguedad_Matricula -> Visita_Medica
+  Recetaba_Antes -> Visita_Medica
+
+  Especialidad -> Share_Lab_A
+  Volumen_Previo -> Share_Lab_A
+  Antiguedad_Matricula -> Share_Lab_A
+  Recetaba_Antes -> Share_Lab_A
+
+  Factores_No_Medidos -> Visita_Medica
+  Factores_No_Medidos -> Share_Lab_A
+
+  Visita_Medica -> Share_Lab_A
+}')
+
+dag_tidy <- tidy_dagitty(dag_visitas) %>%
+  mutate(
+    tipo_nodo = case_when(
+      name == "Visita_Medica" ~ "Tratamiento (Visita)",
+      name == "Share_Lab_A" ~ "Resultado (Share A)",
+      name == "Factores_No_Medidos" ~ "Confusor fijo no observado (controlado por DiD)",
+      TRUE ~ "Confusor observado (controlado por estratos)"
+    ),
+    etiqueta = case_when(
+      name == "Especialidad" ~ "Especialidad\n(Gineco / Obst.)",
+      name == "Volumen_Previo" ~ "Volumen previo\n(Categoría 1–5)",
+      name == "Antiguedad_Matricula" ~ "Antigüedad\n(Quintil matrícula)",
+      name == "Recetaba_Antes" ~ "Recetaba antes\n(4 años previos)",
+      name == "Factores_No_Medidos" ~ "Afinidad / Zona / Hábito\nno observado (U)",
+      name == "Visita_Medica" ~ "Entrar en lista\nde visita (Lab. A)",
+      name == "Share_Lab_A" ~ "Share de recetas A\n(vía promocionadas)"
+    )
+  )
+
+p_dag <- ggplot(dag_tidy, aes(x = x, y = y, xend = xend, yend = yend)) +
+  geom_dag_edges_arc(
+    curvature = 0.08,
+    edge_colour = "#4B5563",
+    edge_width = 0.85,
+    arrow = grid::arrow(length = grid::unit(7, "pt"), type = "closed"),
+    start_cap = ggraph::circle(11, "mm"),
+    end_cap   = ggraph::circle(17, "mm")
+  ) +
+  geom_dag_label(
+    aes(label = etiqueta, fill = tipo_nodo),
+    color = "white",
+    fontface = "bold",
+    size = 3.2,
+    label.padding = unit(0.4, "lines"),
+    label.r = unit(0.25, "lines"),
+    label.size = 0
+  ) +
+  scale_fill_manual(
+    values = c(
+      "Tratamiento (Visita)" = "#1F8A8A",
+      "Resultado (Share A)" = "#1F5FA0",
+      "Confusor observado (controlado por estratos)" = "#D97706",
+      "Confusor fijo no observado (controlado por DiD)" = "#991B1B"
+    ),
+    name = "Rol en la identificación:"
+  ) +
+  coord_cartesian(xlim = c(-0.7, 4.3), ylim = c(-0.4, 3.3)) +
+  labs(
+    title = "Grafo Causal (DAG): Asignación de visita médica y prescripción del Laboratorio A",
+    subtitle = "Estrategia de identificación: Estratificación (bloquea confusores observados) + DiD (elimina efectos fijos no observados)"
+  ) +
+  theme_dag(base_size = 12) +
+  theme(
+    legend.position = "bottom",
+    legend.title = element_text(face = "bold"),
+    plot.title = element_text(face = "bold", size = 13),
+    plot.subtitle = element_text(color = "#4B5563", size = 10)
+  ) +
+  guides(
+    fill = guide_legend(
+      nrow = 2,
+      byrow = TRUE,
+      override.aes = list(label = "  ", size = 4)
+    )
+  )
+
+print(p_dag)
+```
+
+---
+
+# Preparación de Datos y Exploración de Cohortes
+
+Se integran las cuatro tablas de la base (`medicos.csv`, `recetas.csv.gz`, `marcas.csv` y `visitas.csv`), reconstruyendo la trayectoria de exposición de cada médico a partir de los tres cortes de listas disponibles: **corte A (mes 8)**, **corte B (mes 24)** y **corte C (mes 32)**.
+
+```{r preparacion_datos}
+carpeta <- "datos/"
+
+medicos <- read_csv(paste0(carpeta, "medicos.csv"), show_col_types = FALSE)
+recetas <- read_csv(paste0(carpeta, "recetas.csv.gz"), show_col_types = FALSE)
+marcas  <- read_csv(paste0(carpeta, "marcas.csv"), show_col_types = FALSE)
+visitas <- read_csv(paste0(carpeta, "visitas.csv"), show_col_types = FALSE)
+
+# Clasificación de cohortes según cortes A, B y C
+visitas_por_corte <- visitas %>%
+  group_by(corte, id_medico) %>%
+  summarise(n_reps = n(), .groups = "drop")
+
+visitas_wide <- visitas_por_corte %>%
+  mutate(presente = TRUE) %>%
+  pivot_wider(
+    id_cols     = id_medico,
+    names_from  = corte,
+    values_from = c(presente, n_reps),
+    values_fill = list(presente = FALSE, n_reps = 0)
+  )
+
+recetas_1a8 <- recetas %>%
+  filter(between(mes, 1, 8)) %>%
+  group_by(id_medico) %>%
+  summarise(recetas_1a8 = sum(recetas, na.rm = TRUE), .groups = "drop")
+
+medicos_todos <- medicos %>%
+  left_join(visitas_wide, by = "id_medico") %>%
+  left_join(recetas_1a8, by = "id_medico") %>%
+  mutate(
+    across(starts_with("presente_"), ~ replace_na(.x, FALSE)),
+    across(starts_with("n_reps_"),   ~ replace_na(.x, 0L)),
+    recetas_1a8 = replace_na(recetas_1a8, 0L),
+    categoria_volumen_global = ntile(desc(recetas_1a8), 5),
+    A = presente_A,
+    B = presente_B,
+    C = presente_C,
+    patron_abc = paste0(as.integer(A), "-", as.integer(B), "-", as.integer(C)),
+    grupo = case_when(
+      !A & !B & !C ~ "nunca",
+      A &  B &  C ~ "siempre",
+      !A &  B &  C ~ "empezó",
+      A & !B & !C ~ "dejó",
+      TRUE         ~ "otro"
+    ),
+    quintil_str = if_else(is.na(quintil_matricula), "sin_dato", as.character(quintil_matricula))
+  )
+
+# Filtro de población objetivo: Ginecología y Obstetricia (n = 5.828)
+medicos_go <- medicos_todos %>%
+  filter(especialidad %in% c("ginecología", "obstetricia")) %>%
+  mutate(
+    categoria_volumen = ntile(desc(recetas_1a8), 5)
+  )
+
+# Construcción del panel balanceado médico x mes (186.496 filas)
+recetas_marcadas <- recetas %>%
+  semi_join(medicos_go, by = "id_medico") %>%
+  left_join(marcas, by = "marca")
+
+recetas_mes_activos <- recetas_marcadas %>%
+  group_by(id_medico, mes) %>%
+  summarise(
+    recetas_totales  = sum(recetas, na.rm = TRUE),
+    recetas_A        = sum(recetas[laboratorio == "A"], na.rm = TRUE),
+    promocionadas    = sum(recetas[promocionada_en_visita == "si"], na.rm = TRUE),
+    no_promocionadas = sum(recetas[promocionada_en_visita == "no"], na.rm = TRUE),
+    competencia      = sum(recetas[laboratorio != "A"], na.rm = TRUE),
+    .groups = "drop"
+  )
+
+panel_mensual <- expand_grid(
+  id_medico = medicos_go$id_medico,
+  mes = 1:32
+) %>%
+  left_join(recetas_mes_activos, by = c("id_medico", "mes")) %>%
+  mutate(
+    across(c(recetas_totales, recetas_A, promocionadas, no_promocionadas, competencia), ~ replace_na(.x, 0L)),
+    share_A_mensual     = if_else(recetas_totales > 0, 100 * recetas_A / recetas_totales, NA_real_),
+    share_promo_mensual = if_else(recetas_totales > 0, 100 * promocionadas / recetas_totales, NA_real_)
+  ) %>%
+  left_join(
+    medicos_go %>%
+      select(id_medico, especialidad, quintil_matricula, quintil_str, recetaba_antes,
+             categoria_volumen, categoria_volumen_global, recetas_1a8, A, B, C,
+             patron_abc, grupo, n_reps_A, n_reps_B, n_reps_C),
+    by = "id_medico"
+  )
+```
+
+## Distribución de cohortes y validación del criterio de asignación
+
+En la población objetivo de ginecología y obstetricia ($n = 5.828$), se identifican **2.955 médicos sin visita en el corte C** (elegibles para el plan de expansión) y se definen las cohortes puras de análisis:
+
+* **Control (`nunca`, patrón `0-0-0`):** 2.626 médicos que nunca integraron una lista de visita.
+* **Tratados (`empezó`, patrón `0-1-1`):** 350 médicos que no eran visitados en el mes 8, ingresaron entre los meses 9 y 23 y permanecieron visitados hasta el mes 32. Se excluyen de este grupo los 171 médicos con patrón `0-0-1`, dado que ingresaron recién en la ventana final (meses 25–32) y no cuentan con exposición completa en todo el período posterior.
+
+```{r tablas_exploratorias}
+tabla_cohortes <- medicos_go %>%
+  count(patron_abc, grupo, sort = TRUE) %>%
+  mutate(pct = round(100 * n / sum(n), 2))
+
+knitr::kable(
+  tabla_cohortes,
+  col.names = c("Patrón (A-B-C)", "Cohorte", "Médicos", "Porcentaje (%)"),
+  caption = "Distribución de trayectorias de visita en Ginecología y Obstetricia (n = 5.828)"
+)
+
+tabla_categorias <- medicos_go %>%
+  group_by(categoria_volumen) %>%
+  summarise(
+    medicos         = n(),
+    min_recetas_1a8 = min(recetas_1a8),
+    max_recetas_1a8 = max(recetas_1a8),
+    prom_rec_mes    = round(mean(recetas_1a8 / 8), 1),
+    pct_visitados_A = round(100 * mean(A), 1),
+    .groups = "drop"
+  )
+
+knitr::kable(
+  tabla_categorias,
+  col.names = c("Categoría Volumen (1–8)", "Médicos", "Mín. Recetas", "Máx. Recetas", "Prom. Recetas/Mes", "% Visitados en Corte A"),
+  caption = "Verificación del ranking de volumen intra-especialidad (meses 1–8) frente a la cobertura en Corte A"
+)
+```
+
+Se observa que al segmentar en cinco quintiles dentro de la línea de ginecología y obstetricia, la probabilidad de recibir visita en el corte A desciende de manera estrictamente monótona desde el **81,0 %** en la Categoría 1 hasta el **14,9 %** en la Categoría 5, confirmando la regla de asignación basada en volumen de prescripción.
+
+---
+
+# Estimación Causal, Pruebas de Falsación y Supuestos
+
+## Evolución temporal y tendencias previas
+
+Se inspecciona la evolución mensual del *share* de marcas promocionadas entre las cuatro cohortes puras ($n = 5.350$).
+
+```{r curvas_did}
+curvas <- panel_mensual %>%
+  filter(grupo %in% c("siempre", "empezó", "nunca", "dejó")) %>%
+  group_by(grupo, mes) %>%
+  summarise(
+    share_A       = 100 * sum(recetas_A) / sum(recetas_totales),
+    share_promo   = 100 * sum(promocionadas) / sum(recetas_totales),
+    share_nopromo = 100 * sum(no_promocionadas) / sum(recetas_totales),
+    .groups = "drop"
+  )
+
+colores_grupo <- c(
+  "siempre" = "#1F5FA0",
+  "empezó"  = "#1F8A8A",
+  "nunca"   = "#8A94A0",
+  "dejó"    = "#C2610F"
+)
+
+p_curvas <- ggplot(curvas, aes(x = mes, y = share_promo, color = grupo)) +
+  annotate("rect", xmin = 8.5, xmax = 23.5, ymin = -Inf, ymax = Inf, fill = "#E9E4D6", alpha = 0.6) +
+  geom_vline(xintercept = c(8, 24, 32), linetype = "dotted", color = "#1B2A3A") +
+  geom_line(linewidth = 1.1) +
+  scale_color_manual(values = colores_grupo) +
+  scale_x_continuous(breaks = c(1, 4, 8, 12, 16, 20, 24, 28, 32)) +
+  labs(
+    title = "Evolución mensual del share de marcas promocionadas (Laboratorio A)",
+    subtitle = "Ginecología y Obstetricia (cohortes puras, n = 5.350) · Franja sombreada (meses 9–23): ventana de entrada/salida",
+    x = "Mes",
+    y = "Share de promocionadas (%)",
+    color = "Cohorte"
+  ) +
+  theme_minimal(base_size = 12) +
+  theme(legend.position = "top")
+
+print(p_curvas)
+```
+
+En el gráfico se aprecia que durante la ventana de ingreso (meses 9 a 23) y el período posterior consolidado (meses 24 a 32), la cohorte **`empezó`** incrementa sostenidamente su participación hasta converger con la cohorte **`siempre`** (~24–25 %), mientras que **`dejó`** cae hacia el nivel basal de **`nunca`** (~15–16 %). Asimismo, durante el pre-período (meses 1 a 8), **`empezó`** parte de un nivel superior a **`nunca`** (~19,7 % frente a ~15,9 %), lo que refuerza la necesidad de estratificar por covariables basales antes de estimar el DiD.
+
+## Estimación DiD estratificada y pruebas de validación
+
+Se definen dos ventanas limpias sin cambios de estado: **Antes (meses 1 a 8)** y **Después (meses 24 a 32)**, evaluando a los médicos activos en ambos períodos (`recetas_antes > 0` y `recetas_despues > 0`: 240 tratados en `empezó` y 1.209 controles en `nunca`). Para cada especificación se calculan intervalos de confianza al 95 % mediante **500 réplicas bootstrap** remuestreando médicos dentro de cada grupo, junto con dos pruebas de falsación:
+
+1. **Visita falsa (placebo temporal):** Se simula una intervención ficticia dentro del período previo, comparando los meses **1 a 4** frente a los meses **5 a 8** entre las mismas cohortes.
+2. **Marcas no promocionadas (placebo de resultado):** Se estima el mismo modelo DiD utilizando como variable resultado el *share* de marcas del Laboratorio A que **no** se presentan en la visita (`promocionada_en_visita == "no"`).
+
+```{r did_estratificado_validacion}
+calcular_periodos <- function(df, antes_rango, despues_rango) {
+  a <- df %>%
+    filter(between(mes, antes_rango[1], antes_rango[2])) %>%
+    group_by(id_medico, grupo, especialidad, quintil_str, recetaba_antes, categoria_volumen) %>%
+    summarise(
+      recetas_antes  = sum(recetas_totales),
+      rec_A_antes    = sum(recetas_A),
+      promo_antes    = sum(promocionadas),
+      nopromo_antes  = sum(no_promocionadas),
+      .groups = "drop"
+    )
+  d <- df %>%
+    filter(between(mes, despues_rango[1], despues_rango[2])) %>%
+    group_by(id_medico) %>%
+    summarise(
+      recetas_despues = sum(recetas_totales),
+      rec_A_despues   = sum(recetas_A),
+      promo_despues   = sum(promocionadas),
+      nopromo_despues = sum(no_promocionadas),
+      .groups = "drop"
+    )
+  left_join(a, d, by = "id_medico")
+}
+
+did_simple <- function(tabla_per, col_num = "promo", tratado = "empezó", control = "nunca",
+                       solo_activos = TRUE) {
+  num_a <- paste0(col_num, "_antes")
+  num_d <- paste0(col_num, "_despues")
+  
+  df_filtrado <- tabla_per %>%
+    filter(grupo %in% c(tratado, control))
+  
+  if (solo_activos) {
+    df_filtrado <- df_filtrado %>%
+      filter(recetas_antes > 0, recetas_despues > 0)
+  }
+  
+  s <- df_filtrado %>%
+    group_by(grupo) %>%
+    summarise(
+      n_medicos     = n(),
+      share_antes   = 100 * sum(.data[[num_a]]) / sum(recetas_antes),
+      share_despues = 100 * sum(.data[[num_d]]) / sum(recetas_despues),
+      cambio        = share_despues - share_antes,
+      .groups = "drop"
+    )
+  
+  efecto <- s$cambio[s$grupo == tratado] - s$cambio[s$grupo == control]
+  list(resumen = s, efecto = efecto)
+}
+
+did_estratos <- function(tabla_per, vars_estrato, col_num = "promo",
+                         tratado = "empezó", control = "nunca") {
+  num_a <- paste0(col_num, "_antes")
+  num_d <- paste0(col_num, "_despues")
+  
+  por_estrato <- tabla_per %>%
+    filter(
+      grupo %in% c(tratado, control),
+      recetas_antes > 0,
+      recetas_despues > 0
+    ) %>%
+    group_by(across(all_of(c(vars_estrato, "grupo")))) %>%
+    summarise(
+      n_medicos     = n(),
+      rec_antes     = sum(recetas_antes),
+      rec_despues   = sum(recetas_despues),
+      share_antes   = 100 * sum(.data[[num_a]]) / sum(recetas_antes),
+      share_despues = 100 * sum(.data[[num_d]]) / sum(recetas_despues),
+      cambio        = share_despues - share_antes,
+      .groups       = "drop"
+    ) %>%
+    pivot_wider(
+      names_from  = grupo,
+      values_from = c(n_medicos, rec_antes, rec_despues, share_antes, share_despues, cambio)
+    ) %>%
+    filter(
+      !is.na(.data[[paste0("cambio_", tratado)]]),
+      !is.na(.data[[paste0("cambio_", control)]])
+    ) %>%
+    mutate(
+      efecto_estrato = .data[[paste0("cambio_", tratado)]] - .data[[paste0("cambio_", control)]],
+      peso           = .data[[paste0("n_medicos_", tratado)]]
+    )
+  
+  efecto_ponderado <- weighted.mean(por_estrato$efecto_estrato, w = por_estrato$peso)
+  
+  list(
+    efecto             = efecto_ponderado,
+    estratos_usados    = nrow(por_estrato),
+    tratados_cubiertos = sum(por_estrato$peso),
+    detalle            = por_estrato
+  )
+}
+
+bootstrap_did <- function(tabla_per, vars_estrato = NULL, col_num = "promo",
+                          tratado = "empezó", control = "nunca",
+                          B = 500, seed = 2026) {
+  set.seed(seed)
+  sub <- tabla_per %>%
+    filter(
+      grupo %in% c(tratado, control),
+      recetas_antes > 0,
+      recetas_despues > 0
+    )
+  
+  if (is.null(vars_estrato)) {
+    est_puntual <- did_simple(sub, col_num, tratado, control)$efecto
+  } else {
+    est_puntual <- did_estratos(sub, vars_estrato, col_num, tratado, control)$efecto
+  }
+  
+  idx_t <- which(sub$grupo == tratado)
+  idx_c <- which(sub$grupo == control)
+  
+  replicas <- map_dbl(1:B, function(b) {
+    boot_df <- bind_rows(
+      sub[sample(idx_t, length(idx_t), replace = TRUE), ],
+      sub[sample(idx_c, length(idx_c), replace = TRUE), ]
+    )
+    if (is.null(vars_estrato)) {
+      did_simple(boot_df, col_num, tratado, control)$efecto
+    } else {
+      did_estratos(boot_df, vars_estrato, col_num, tratado, control)$efecto
+    }
+  })
+  
+  tibble(
+    estimacion = round(est_puntual, 2),
+    ic_inf     = round(quantile(replicas, 0.025, na.rm = TRUE), 2),
+    ic_sup     = round(quantile(replicas, 0.975, na.rm = TRUE), 2),
+    se_boot    = round(sd(replicas, na.rm = TRUE), 2)
+  )
+}
+
+per_real    <- calcular_periodos(panel_mensual, c(1, 8), c(24, 32))
+per_placebo <- calcular_periodos(panel_mensual, c(1, 4), c(5, 8))
+
+especificaciones <- list(
+  "1. Sin estratificar (crudo activos)"               = NULL,
+  "2. Volumen previo (cat. 1-5)"                      = c("categoria_volumen"),
+  "3. Matrícula (quintil)"                            = c("quintil_str"),
+  "4. Volumen + Matrícula"                            = c("categoria_volumen", "quintil_str"),
+  "5. Volumen + Matrícula + Recetaba antes"           = c("categoria_volumen", "quintil_str", "recetaba_antes"),
+  "6. Volumen + Matrícula + Recetaba + Especialidad"  = c("categoria_volumen", "quintil_str", "recetaba_antes", "especialidad")
+)
+
+tabla_validacion <- imap_dfr(especificaciones, function(vars, nombre) {
+  if (is.null(vars)) {
+    n_est <- 1L
+    n_trat <- sum(per_real$grupo == "empezó" & per_real$recetas_antes > 0 & per_real$recetas_despues > 0)
+  } else {
+    tmp <- did_estratos(per_real, vars, "promo")
+    n_est <- tmp$estratos_usados
+    n_trat <- tmp$tratados_cubiertos
+  }
+  
+  b_promo   <- bootstrap_did(per_real,    vars, "promo",   B = 500, seed = 101)
+  b_total_A <- bootstrap_did(per_real,    vars, "rec_A",   B = 500, seed = 404)
+  b_placebo <- bootstrap_did(per_placebo, vars, "promo",   B = 500, seed = 202)
+  b_nopromo <- bootstrap_did(per_real,    vars, "nopromo", B = 500, seed = 303)
+  
+  tibble(
+    especificacion       = nombre,
+    estratos_activos     = n_est,
+    tratados_cubiertos   = n_trat,
+    efecto_promo         = sprintf("%+.2f [%+.2f, %+.2f]", b_promo$estimacion, b_promo$ic_inf, b_promo$ic_sup),
+    efecto_total_A       = sprintf("%+.2f [%+.2f, %+.2f]", b_total_A$estimacion, b_total_A$ic_inf, b_total_A$ic_sup),
+    placebo_visita_falsa = sprintf("%+.2f [%+.2f, %+.2f]", b_placebo$estimacion, b_placebo$ic_inf, b_placebo$ic_sup),
+    placebo_no_promo     = sprintf("%+.2f [%+.2f, %+.2f]", b_nopromo$estimacion, b_nopromo$ic_inf, b_nopromo$ic_sup)
+  )
+})
+
+knitr::kable(
+  tabla_validacion,
+  col.names = c(
+    "Especificación",
+    "Estratos",
+    "Tratados cubiertos",
+    "Efecto Promocionadas (pp)",
+    "Efecto Total Lab A (pp)",
+    "Placebo: Visita Falsa (pp)",
+    "Placebo: No Promocionadas (pp)"
+  ),
+  caption = "Estimaciones DiD (en puntos porcentuales, IC 95 % bootstrap) y pruebas de falsación"
+)
+```
+
+### Lectura de los resultados y pruebas de falsación
+
+* **Corrección del sesgo por estratificación:** En la estimación cruda (fila 1), el efecto sobre promocionadas resulta subestimado en `+3,18 pp` debido a diferencias composicionales de volumen y matrícula entre cohortes. Al controlar progresivamente por dichas variables (especificaciones 4 a 6), la estimación converge en torno a **+6,27 pp** (IC 95 %: **[+3,13; +9,28] pp**).
+* **Validación de visita falsa:** Mientras que sin estratificar se detectaba un leve ruido previo de `+1,12 pp`, en todas las especificaciones estratificadas el efecto placebo entre los meses 1–4 y 5–8 es estadísticamente indistinguible de cero (`-1,79 pp` [IC 95 %: -4,82; +2,03] en la especificación 6), respaldando el supuesto de tendencias paralelas condicionales.
+* **Validación de marcas no promocionadas:** En las especificaciones 4 a 6, el efecto estimado sobre las marcas de A que no se promocionan en la visita colapsa prácticamente a cero (`+0,10 pp`, `+0,50 pp` y `+0,27 pp`, con intervalos centrados en cero), demostrando que la ganancia comercial proviene genuinamente de la acción del representante y no de choques generales sobre el laboratorio.
+
+## Supuestos de identificación y verificabilidad
+
+Para trasladar causalmente esta estimación al plan de expansión de la gerencia, se requieren cuatro supuestos clave:
+
+1. **Tendencias paralelas condicionales:** En ausencia de visita, tratados y controles dentro de cada estrato habrían seguido trayectorias paralelas en su *share*. *Verificación en datos:* Se revisa favorablemente mediante las curvas previas (meses 1–8) y la prueba de visita falsa (meses 1–4 vs. 5–8).
+2. **Solapamiento o soporte común:** Deben existir médicos de control comparables dentro de cada celda ocupada por médicos tratados. *Verificación en datos:* En la especificación 6 (28 estratos activos), se logra emparejar a **236 de los 240** médicos tratados activos (98,3 % de cobertura).
+3. **Ausencia de interferencia (SUTVA) y estabilidad de contexto:** La visita a un médico no altera la prescripción de colegas no visitados, y las condiciones competitivas del mercado se mantienen estables. *Verificación en datos:* No es verificable directamente al carecer de datos de visitas de la competencia ni vínculos entre consultorios.
+4. **Extrapolabilidad hacia los no visitados en el corte C (Validez externa):** Se asume que el efecto promedio estimado sobre los médicos que ingresaron en el corte B (`0-1-1`, +6,27 pp) es representativo de la respuesta esperada en los 1.000 médicos elegibles tras el corte C. *Verificación en datos:* Se verifica parcialmente comprobando que los estratos de volumen y matrícula del Top 1.000 tienen representación en la muestra de estimación, aunque se advierte que el rendimiento podría ser levemente distinto si los médicos no visitados hasta el mes 32 presentan menor receptividad comercial.
+
+---
+
+# Proyección de Negocio y Selección de los 1.000 Médicos
+
+Para responder a las preguntas de la gerencia, se aplica el efecto causal principal (**+6,27 pp**, IC 95 %: [+3,13; +9,28] pp) sobre la base de prescripciones del **último año disponible en los datos (meses 21 a 32)** de los **2.955** ginecólogos y obstetras sin visita en el corte C.
+
+```{r proyeccion_negocio}
+est_principal <- bootstrap_did(
+  per_real,
+  vars_estrato = c("categoria_volumen", "quintil_str", "recetaba_antes", "especialidad"),
+  col_num      = "promo",
+  B            = 500,
+  seed         = 101
+)
+
+efecto_pp <- est_principal$estimacion
+ic_inf_pp <- est_principal$ic_inf
+ic_sup_pp <- est_principal$ic_sup
+
+# Volumen anual reciente (meses 21 a 32)
+vol_ult_anio <- panel_mensual %>%
+  filter(between(mes, 21, 32)) %>%
+  group_by(id_medico) %>%
+  summarise(
+    recetas_ult_anio = sum(recetas_totales),
+    rec_A_ult_anio   = sum(recetas_A),
+    promo_ult_anio   = sum(promocionadas),
+    .groups = "drop"
+  )
+
+# Ranking de los 2.955 elegibles sin visita en corte C
+candidatos_corteC <- medicos_go %>%
+  filter(!C) %>%
+  left_join(vol_ult_anio, by = "id_medico") %>%
+  arrange(desc(recetas_ult_anio), desc(recetas_1a8))
+
+top1000_go <- candidatos_corteC %>%
+  slice_head(n = 1000)
+
+# Exportación de la lista final de 1.000 médicos sugeridos
+write.csv(top1000_go, file = "top1000_go.csv", row.names = FALSE)
+
+# Comparación frente a una asignación aleatoria de 1.000 elegibles
+vol_top1000 <- sum(top1000_go$recetas_ult_anio)
+
+set.seed(2026)
+vol_azar1000 <- mean(replicate(500, sum(sample(candidatos_corteC$recetas_ult_anio, 1000))))
+
+resumen_proyeccion <- tibble(
+  estrategia = c(
+    "Top 1.000 por volumen (meses 21–32)",
+    "1.000 elegibles al azar (referencia)"
+  ),
+  recetas_base_archivo = format(round(c(vol_top1000, vol_azar1000)), big.mark = "."),
+  ganadas_archivo      = format(round(c(vol_top1000, vol_azar1000) * (efecto_pp / 100)), big.mark = "."),
+  ic95_archivo         = c(
+    sprintf("[%s, %s]",
+            format(round(vol_top1000 * ic_inf_pp / 100), big.mark = "."),
+            format(round(vol_top1000 * ic_sup_pp / 100), big.mark = ".")),
+    sprintf("[%s, %s]",
+            format(round(vol_azar1000 * ic_inf_pp / 100), big.mark = "."),
+            format(round(vol_azar1000 * ic_sup_pp / 100), big.mark = "."))
+  ),
+  ganadas_mercado_4x   = format(round(c(vol_top1000, vol_azar1000) * (efecto_pp / 100) * 4), big.mark = "."),
+  ic95_mercado_4x      = c(
+    sprintf("[%s, %s]",
+            format(round(vol_top1000 * ic_inf_pp / 100 * 4), big.mark = "."),
+            format(round(vol_top1000 * ic_sup_pp / 100 * 4), big.mark = ".")),
+    sprintf("[%s, %s]",
+            format(round(vol_azar1000 * ic_inf_pp / 100 * 4), big.mark = "."),
+            format(round(vol_azar1000 * ic_sup_pp / 100 * 4), big.mark = "."))
+  ),
+  ganadas_mercado_5x   = format(round(c(vol_top1000, vol_azar1000) * (efecto_pp / 100) * 5), big.mark = "."),
+  ic95_mercado_5x      = c(
+    sprintf("[%s, %s]",
+            format(round(vol_top1000 * ic_inf_pp / 100 * 5), big.mark = "."),
+            format(round(vol_top1000 * ic_sup_pp / 100 * 5), big.mark = ".")),
+    sprintf("[%s, %s]",
+            format(round(vol_azar1000 * ic_inf_pp / 100 * 5), big.mark = "."),
+            format(round(vol_azar1000 * ic_sup_pp / 100 * 5), big.mark = "."))
+  )
+)
+
+knitr::kable(
+  resumen_proyeccion,
+  col.names = c(
+    "Estrategia de selección",
+    "Recetas base (archivo)",
+    "Ganadas/año (archivo)",
+    "IC 95 % (archivo)",
+    "Mercado real (4×)",
+    "IC 95 % (4×)",
+    "Mercado real (5×)",
+    "IC 95 % (5×)"
+  ),
+  caption = "Proyección anual de recetas adicionales (base meses 21–32, efecto causal = +6,27 pp)"
+)
+```
+
+## Perfil de los 1.000 ginecólogos y obstetras seleccionados
+
+Al ordenar a los 2.955 candidatos sin visita en el corte C según su actividad reciente (meses 21 a 32):
+
+* **Alta concentración del volumen:** El Top 1.000 reúne **89.103 recetas anuales** en el archivo sobre un total de 92.973 recetas de toda la población elegible (**95,8 %**), con una mediana de **44 recetas/año** y un umbral de corte de **11 recetas/año**.
+* **Composición por especialidad e historial:** Está integrado por **980 ginecólogos** y **20 obstetras**. De ellos, **812 médicos** nunca recibieron visita en ningún corte (`0-0-0`), mientras que **188 médicos** fueron visitados en cortes anteriores (`1-0-0`, `1-1-0` o `0-1-0`) y salieron de las listas antes del mes 32, constituyendo oportunidades inmediatas de recuperación comercial.
+
+```{r top15_medicos}
+tabla_top15 <- top1000_go %>%
+  mutate(ranking = row_number()) %>%
+  select(ranking, id_medico, especialidad, quintil_str, patron_abc, recetas_ult_anio, rec_A_ult_anio) %>%
+  slice_head(n = 15)
+
+knitr::kable(
+  tabla_top15,
+  col.names = c("Ranking", "ID Médico", "Especialidad", "Quintil Matrícula", "Historial (A-B-C)", "Recetas Año (21–32)", "Recetas Lab A (21–32)"),
+  caption = "Primeros 15 profesionales del ranking Top 1.000 recomendado para asignar a las 5 nuevas listas"
+)
+```
+
+## Conclusión comercial
+
+La expansión de la fuerza de ventas con cinco representantes resulta altamente atractiva siempre que la asignación se focalice en los **1.000 médicos de mayor volumen de prescripción** (`top1000_go.csv`, cinco listas de 200 médicos). Bajo este esquema, el Laboratorio A obtendría entre **22.347 y 27.934 recetas adicionales por año en el mercado real** (intervalo de confianza global de **11.156 a 41.344 recetas/año**), permitiendo a la gerencia contrastar directamente este volumen incremental contra el costo anual fijo y variable de los cinco nuevos representantes.
